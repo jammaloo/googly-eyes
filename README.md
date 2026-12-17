@@ -10,10 +10,11 @@ googlies stuck on your monitor.
 
 ## How it works
 
-- **Face detection** — [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)
+- **Face detection** — [MediaPipe Face Detector](https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector)
   (via `@mediapipe/tasks-vision`, loaded from a CDN) finds up to 4 faces per
-  frame and returns 478 landmarks, including the iris centers. Everything runs
-  on-device (WASM/WebGL), and no video ever leaves the browser.
+  frame and returns a bounding box plus 6 keypoints (eye centers, nose, mouth,
+  ears). Eye socket size is estimated from the interocular distance. Everything
+  runs on-device (WASM/WebGL), and no video ever leaves the browser.
 - **Googly eyes** — each eye gets a white socket circle sized from its landmark
   geometry (paired eyes share a radius, like real googly eyes), drawn on a
   canvas overlay above the mirrored selfie video.

@@ -1,5 +1,5 @@
 import {
-  FaceLandmarker,
+  FaceDetector,
   FilesetResolver,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
@@ -19,7 +19,7 @@ const ctx = canvas.getContext("2d");
 const WASM_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+  "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
 const MAX_FACES = 4;
 
@@ -126,11 +126,16 @@ function savePhysicsSettings() {
   }
 }
 
-// Face landmarks (478-point model): eye corners, lids, iris centers.
-const LEFT_EYE = { outer: 33, inner: 133, top: 159, bottom: 145, iris: 468 };
-const RIGHT_EYE = { outer: 263, inner: 362, top: 386, bottom: 374, iris: 473 };
+// FaceDetector returns 6 keypoints per face. Indices (person's perspective):
+// 0=right eye, 1=left eye, 2=nose tip, 3=mouth, 4=right ear, 5=left ear.
+const KP_RIGHT_EYE = 0;
+const KP_LEFT_EYE = 1;
+// Socket radius as a fraction of the interocular (eye-center to eye-center)
+// distance. A real eye opening is ~1/2.75 of that span; we oversize slightly
+// for the googly look.
+const EYE_RADIUS_RATIO = 0.23;
 
-let landmarker = null;
+let detector = null;
 let running = false;
 let lastVideoTime = -1;
 let lastT = 0;
@@ -255,19 +260,19 @@ function dist2(a, b) {
   return Math.hypot(dx, dy);
 }
 
-// Socket geometry (center, radius) for one eye, in display space.
-function eyeGeometry(lm, spec) {
-  const outer = mapPoint(lm[spec.outer].x, lm[spec.outer].y);
-  const inner = mapPoint(lm[spec.inner].x, lm[spec.inner].y);
-  const top = mapPoint(lm[spec.top].x, lm[spec.top].y);
-  const bottom = mapPoint(lm[spec.bottom].x, lm[spec.bottom].y);
-  const iris = mapPoint(lm[spec.iris].x, lm[spec.iris].y);
-  const midX = (outer.x + inner.x) / 2;
-  const midY = (outer.y + inner.y) / 2;
+// Socket geometry (center, radius) for both eyes of one detection, in display
+// space. FaceDetector only gives eye-center keypoints, so we derive the socket
+// radius from the interocular distance rather than from lid/corner landmarks.
+function eyeGeometryFromKeypoints(keypoints) {
+  const right = mapPoint(keypoints[KP_RIGHT_EYE].x, keypoints[KP_RIGHT_EYE].y);
+  const left = mapPoint(keypoints[KP_LEFT_EYE].x, keypoints[KP_LEFT_EYE].y);
+  const interocular = dist2(right, left);
+  const r = Math.max(interocular * EYE_RADIUS_RATIO, 4);
   return {
-    cx: midX + (iris.x - midX) * 0.5,
-    cy: midY + (iris.y - midY) * 0.5,
-    r: Math.max(dist2(outer, inner) / 2 * 1.25, dist2(top, bottom) / 2 * 1.15),
+    left: { cx: left.x, cy: left.y, r },
+    right: { cx: right.x, cy: right.y, r },
+    cx: (left.x + right.x) / 2,
+    cy: (left.y + right.y) / 2,
   };
 }
 
@@ -332,26 +337,20 @@ function stepEyePhysics(e, h) {
 }
 
 function processFaces(result, now) {
-  const faces = result && result.faceLandmarks ? result.faceLandmarks : [];
-  hud.hidden = faces.length > 0;
-  if (faces.length > 0) {
+  const detections = result && result.detections ? result.detections : [];
+  hud.hidden = detections.length > 0;
+  if (detections.length > 0) {
     hud.textContent =
-      faces.length === 1 ? "1 face found" : `${faces.length} faces found`;
+      detections.length === 1
+        ? "1 face found"
+        : `${detections.length} faces found`;
   }
 
   const dets = [];
-  for (const lm of faces.slice(0, MAX_FACES)) {
-    const left = eyeGeometry(lm, LEFT_EYE);
-    const right = eyeGeometry(lm, RIGHT_EYE);
-    const pairR = (left.r + right.r) / 2; // googly pairs share a size
-    left.r = pairR;
-    right.r = pairR;
-    dets.push({
-      left,
-      right,
-      cx: (left.cx + right.cx) / 2,
-      cy: (left.cy + right.cy) / 2,
-    });
+  for (const detection of detections.slice(0, MAX_FACES)) {
+    const kp = detection.keypoints;
+    if (!kp || kp.length < 2) continue;
+    dets.push(eyeGeometryFromKeypoints(kp));
   }
 
   // Match detections to existing states by proximity so a face keeps its
@@ -490,10 +489,10 @@ function frame(now) {
   const dt = Math.min(Math.max((now - lastT) / 1000, 0.001), 0.05);
   lastT = now;
 
-  if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+  if (detector && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     try {
-      const result = landmarker.detectForVideo(video, now);
+      const result = detector.detectForVideo(video, now);
       processFaces(result, now);
     } catch (err) {
       console.error("Detection failed:", err);
@@ -513,10 +512,9 @@ function loadModel() {
     modelPromise = (async () => {
       const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
       const createWith = (delegate) =>
-        FaceLandmarker.createFromOptions(fileset, {
+        FaceDetector.createFromOptions(fileset, {
           baseOptions: { modelAssetPath: MODEL_URL, delegate },
           runningMode: "VIDEO",
-          numFaces: MAX_FACES,
         });
       // GPU is faster, but some environments have WebGL disabled — fall back
       // to the slower CPU delegate rather than failing outright.
@@ -567,10 +565,10 @@ async function start() {
       return stream;
     });
 
-  const modelWhenReady = loadModel().then((landmarker) => {
+  const modelWhenReady = loadModel().then((detectorInstance) => {
     modelReady = true;
     updateStage();
-    return landmarker;
+    return detectorInstance;
   });
 
   // Some environments never settle the camera request (in-app browsers that
@@ -598,13 +596,13 @@ async function start() {
   }, 20000);
 
   try {
-    const [stream, landmarkerResult] = await Promise.all([
+    const [stream, detectorResult] = await Promise.all([
       cameraWithTimeout,
       modelWhenReady,
     ]);
     clearTimeout(modelSlowTimer);
 
-    landmarker = landmarkerResult;
+    detector = detectorResult;
     video.srcObject = stream;
     videoBg.srcObject = stream;
 
