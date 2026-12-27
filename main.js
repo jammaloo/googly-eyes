@@ -163,6 +163,7 @@ function makeEye() {
     py: 0,
     vx: 0,
     vy: 0, // pupil absolute screen position + velocity
+    hue: 0, // color cycle advances faster as the pupil moves
   };
 }
 
@@ -334,8 +335,10 @@ function stepEyePhysics(e, h) {
       e.vy = nvy * P.WALL_FRICTION + e.svy;
     }
   }
-}
 
+  const relativeSpeed = Math.hypot(e.vx - e.svx, e.vy - e.svy) / e.r;
+  e.hue = (e.hue + (8 + Math.min(relativeSpeed, 8) * 45) * h) % 360;
+}
 function processFaces(result, now) {
   const detections = result && result.detections ? result.detections : [];
   hud.hidden = detections.length > 0;
@@ -449,9 +452,9 @@ function drawEye(eye) {
     py,
     pupilR
   );
-  grad.addColorStop(0, "#3c3f47");
-  grad.addColorStop(0.6, "#111318");
-  grad.addColorStop(1, "#000000");
+  grad.addColorStop(0, `hsl(${eye.hue} 90% 72%)`);
+  grad.addColorStop(0.6, `hsl(${eye.hue} 85% 43%)`);
+  grad.addColorStop(1, `hsl(${eye.hue} 90% 18%)`);
   ctx.fillStyle = grad;
   ctx.fill();
 

@@ -26,7 +26,9 @@ googlies stuck on your monitor.
     rattle comes from bouncing off the *moving* wall (with restitution,
     contact friction, and light air drag), not from estimated acceleration;
   - physics runs at a fixed 120 Hz substep regardless of camera or display
-    frame rate, and each face keeps its state as it moves around.
+    frame rate, and each face keeps its state as it moves around;
+  - pupil color cycles continuously, with faster motion making the colors
+    change faster.
 
 ## Tuning
 
